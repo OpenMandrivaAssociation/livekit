@@ -1,0 +1,48 @@
+[Unit]
+Description=LiveKit SFU
+Documentation=https://github.com/livekit/livekit
+After=network-online.target
+Wants=network-online.target
+# In [Unit], not [Service]. systemd 262 ignores them in [Service].
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=livekit
+Group=livekit
+# Root: write /etc/livekit before the sandbox applies. The '+' ignores User=.
+ExecStartPre=+/usr/libexec/livekit-setup
+ExecStart=/usr/bin/livekit-server --config /etc/livekit/livekit.yaml --key-file /etc/livekit/key
+StateDirectory=livekit
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/livekit
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+# Go (and the netlink qdisc counters) need AF_NETLINK as well as IP.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# The Go runtime maps writable executable pages.
+MemoryDenyWriteExecute=false
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

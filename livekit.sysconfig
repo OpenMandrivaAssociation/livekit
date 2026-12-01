@@ -1,0 +1,23 @@
+# LiveKit SFU. livekit-setup rewrites /etc/livekit/livekit.yaml from these
+# values while that file still has the managed-by marker.
+#
+# The defaults serve browsers on this machine only. Signaling listens on
+# LIVEKIT_BIND, and ICE uses LIVEKIT_NODE_IP. Both are loopback, and media
+# is limited to the lo interface. UDP LIVEKIT_UDP_START-LIVEKIT_UDP_END is
+# what clients send media to.
+#
+# For other machines on the LAN, set LIVEKIT_NODE_IP to an address those
+# machines can reach, set LIVEKIT_BIND to 0.0.0.0 or that address, and open
+# the UDP range. Also set LIVEKIT_URL in /etc/sysconfig/lk-jwt-service to
+# the WebSocket URL clients will use (ws://that-address:7880 by default).
+
+LIVEKIT_NODE_IP=127.0.0.1
+LIVEKIT_BIND=127.0.0.1
+LIVEKIT_PORT=7880
+LIVEKIT_TCP_PORT=7881
+LIVEKIT_UDP_START=50000
+LIVEKIT_UDP_END=50200
+
+# Used only when /etc/livekit/key is created. An existing key is kept.
+# The name is the part before the colon. The secret is generated.
+LIVEKIT_API_KEY=matrix

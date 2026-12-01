@@ -1,0 +1,191 @@
+#!/bin/bash
+# First-start configuration for the LiveKit SFU.
+# /etc/livekit/livekit.yaml is rewritten while it is empty or still carries
+# the managed-by marker. Remove the marker to keep a hand-written file.
+# /etc/livekit/key is created once and then left alone.
+set -euo pipefail
+
+marker='# managed-by: livekit-setup'
+sysconfig=/etc/sysconfig/livekit
+confdir=/etc/livekit
+keyfile=$confdir/key
+yaml=$confdir/livekit.yaml
+
+die() {
+	echo "livekit-setup: $*" >&2
+	exit 1
+}
+
+if [ -r "$sysconfig" ]; then
+	# shellcheck disable=SC1090
+	. "$sysconfig"
+fi
+
+: "${LIVEKIT_NODE_IP:=127.0.0.1}"
+: "${LIVEKIT_BIND:=127.0.0.1}"
+: "${LIVEKIT_PORT:=7880}"
+: "${LIVEKIT_TCP_PORT:=7881}"
+: "${LIVEKIT_UDP_START:=50000}"
+: "${LIVEKIT_UDP_END:=50200}"
+: "${LIVEKIT_API_KEY:=matrix}"
+
+# Addresses and the key name are written into YAML and the key file.
+# Reject anything that could change the shape of those files.
+safe_token() {
+	case $1 in
+		''|*[!A-Za-z0-9.:_-]*) return 1 ;;
+	esac
+}
+
+is_port() {
+	case $1 in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+file_is_ours() {
+	local f=$1
+	[ -e "$f" ] || return 0
+	[ -s "$f" ] || return 0
+	grep -q -F "$marker" "$f"
+}
+
+# A RETURN trap fires if this function bails out before mv.
+atomic_write() {
+	local dest=$1 mode=$2 owner=$3 tmp
+	tmp=$(mktemp "$(dirname "$dest")/.tmp.XXXXXX")
+	trap "rm -f $(printf '%q' "$tmp")" RETURN
+	cat >"$tmp"
+	chown "$owner" "$tmp"
+	chmod "$mode" "$tmp"
+	mv -f "$tmp" "$dest"
+	trap - RETURN
+}
+
+safe_token "$LIVEKIT_NODE_IP" || die "LIVEKIT_NODE_IP must be an address or hostname"
+safe_token "$LIVEKIT_BIND" || die "LIVEKIT_BIND must be an address or hostname"
+# Key name is the text before the only ':' in the key file, so it cannot
+# itself contain a colon or a dot.
+case $LIVEKIT_API_KEY in
+	''|*[!A-Za-z0-9_-]*) die "LIVEKIT_API_KEY must match [A-Za-z0-9_-]" ;;
+esac
+is_port "$LIVEKIT_PORT" || die "LIVEKIT_PORT is not a TCP port"
+is_port "$LIVEKIT_TCP_PORT" || die "LIVEKIT_TCP_PORT is not a TCP port"
+is_port "$LIVEKIT_UDP_START" || die "LIVEKIT_UDP_START is not a UDP port"
+is_port "$LIVEKIT_UDP_END" || die "LIVEKIT_UDP_END is not a UDP port"
+if [ "$LIVEKIT_UDP_START" -ge "$LIVEKIT_UDP_END" ]; then
+	die "LIVEKIT_UDP_START must be lower than LIVEKIT_UDP_END"
+fi
+
+if ! getent group livekit >/dev/null; then
+	command -v systemd-sysusers >/dev/null || die "group livekit does not exist"
+	systemd-sysusers /usr/lib/sysusers.d/livekit.conf
+fi
+getent group livekit >/dev/null || die "group livekit does not exist"
+getent passwd livekit >/dev/null || die "user livekit does not exist"
+
+install -d -m 0750 -o root -g livekit "$confdir"
+install -d -m 0750 -o livekit -g livekit /var/lib/livekit
+
+# One line, one colon: LiveKit reads it as a YAML map, and lk-jwt-service
+# splits the whole file on ':'. A hex secret cannot contain a colon.
+if [ ! -s "$keyfile" ]; then
+	secret=$(openssl rand -hex 32)
+	[ -n "$secret" ] || die "openssl did not produce a key secret"
+	printf '%s: %s\n' "$LIVEKIT_API_KEY" "$secret" | atomic_write "$keyfile" 0640 root:livekit
+	unset secret
+fi
+chown root:livekit "$keyfile"
+chmod 0640 "$keyfile"
+
+colons=$(tr -cd ':' <"$keyfile" | wc -c)
+[ "$colons" -eq 1 ] || die "/etc/livekit/key must contain exactly one ':' (name: secret)"
+key_line=$(head -n 1 "$keyfile" | tr -d '\r')
+api_key=${key_line%%:*}
+api_key=$(printf '%s' "$api_key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+case $api_key in
+	''|*[!A-Za-z0-9_-]*) die "/etc/livekit/key has an unusable key name" ;;
+esac
+
+# LiveKit reaches the auth service on loopback even when the auth service
+# listens on every interface. An empty host or an unspecified address
+# becomes 127.0.0.1.
+jwt_bind=127.0.0.1:7882
+if [ -r /etc/sysconfig/lk-jwt-service ]; then
+	raw=$(sed -n 's/^[[:space:]]*LIVEKIT_JWT_BIND=//p' /etc/sysconfig/lk-jwt-service | tail -n 1 || true)
+	raw=${raw%%#*}
+	raw=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/^"//;s/"$//;s/^'"'"'//;s/'"'"'$//')
+	if [ -n "$raw" ]; then
+		jwt_bind=$raw
+	fi
+fi
+case $jwt_bind in
+	*[!A-Za-z0-9.:\[\]]*) die "LIVEKIT_JWT_BIND has an unexpected character" ;;
+esac
+case $jwt_bind in
+	\[*\]:*)
+		jwt_host=${jwt_bind%]*}
+		jwt_host=${jwt_host#\[}
+		jwt_port=${jwt_bind##*:}
+		;;
+	*:*)
+		jwt_host=${jwt_bind%:*}
+		jwt_port=${jwt_bind##*:}
+		;;
+	*)
+		die "LIVEKIT_JWT_BIND must be host:port"
+		;;
+esac
+is_port "$jwt_port" || die "LIVEKIT_JWT_BIND has a bad port"
+case $jwt_host in
+	''|0.0.0.0|::|'*') jwt_host=127.0.0.1 ;;
+esac
+case $jwt_host in
+	::1) webhook_hp="[::1]:$jwt_port" ;;
+	*) webhook_hp="$jwt_host:$jwt_port" ;;
+esac
+
+if file_is_ours "$yaml"; then
+	loopback=false
+	case $LIVEKIT_NODE_IP in
+		127.*|::1) loopback=true ;;
+	esac
+	{
+		echo "$marker"
+		echo "# Rewritten from /etc/sysconfig/livekit. Remove the marker to keep edits."
+		echo "port: $LIVEKIT_PORT"
+		echo "bind_addresses:"
+		echo "  - \"$LIVEKIT_BIND\""
+		echo "rtc:"
+		# ICE-TCP listens on every interface. Skip it when media is loopback
+		# only; UDP on lo is enough for browsers on this machine.
+		if [ "$loopback" = true ]; then
+			echo "  tcp_port: 0"
+		else
+			echo "  tcp_port: $LIVEKIT_TCP_PORT"
+		fi
+		echo "  port_range_start: $LIVEKIT_UDP_START"
+		echo "  port_range_end: $LIVEKIT_UDP_END"
+		echo "  use_external_ip: false"
+		echo "  node_ip: \"$LIVEKIT_NODE_IP\""
+		if [ "$loopback" = true ]; then
+			echo "  enable_loopback_candidate: true"
+			echo "  interfaces:"
+			echo "    includes:"
+			echo "      - lo"
+		fi
+		echo "room:"
+		echo "  auto_create: false"
+		echo "webhook:"
+		echo "  api_key: $api_key"
+		echo "  urls:"
+		echo "    - http://$webhook_hp/sfu_webhook"
+		echo "logging:"
+		echo "  level: info"
+		echo "  pion_level: error"
+	} | atomic_write "$yaml" 0640 root:livekit
+else
+	chown root:livekit "$yaml" 2>/dev/null || true
+	chmod 0640 "$yaml" 2>/dev/null || true
+fi

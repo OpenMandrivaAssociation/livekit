@@ -1,0 +1,29 @@
+LiveKit is the media server Element uses for MatrixRTC voice and video.
+This package is only the SFU. Matrix clients authenticate through
+lk-jwt-service, which depends on this package and does the homeserver
+wiring. Install that package for Element calls. You do not need to start
+anything by hand.
+
+The service listens on 127.0.0.1. Two browsers on this machine can send
+media to each other. Other machines cannot, until you change the
+addresses below and open the UDP ports. While LIVEKIT_NODE_IP is a
+loopback address, ICE over TCP is left off, because that listener
+cannot be bound to one interface.
+
+Settings are /etc/sysconfig/livekit. On start, /usr/libexec/livekit-setup
+rewrites /etc/livekit/livekit.yaml while that file contains the line
+"managed-by: livekit-setup". Remove the line to keep your own YAML. The
+API secret is /etc/livekit/key, mode 0640, group livekit, one line of the
+form "name: secret". It is created once and not replaced. lk-jwt-service
+reads the same file. Do not put the secret in the YAML as well: the
+server is started with --key-file.
+
+Rooms are not created by the SFU itself (room.auto_create is false).
+lk-jwt-service creates a room when a Matrix call is allowed to proceed.
+
+For a LAN or a public host, set LIVEKIT_NODE_IP to the address clients
+can send UDP to, and set LIVEKIT_BIND if signaling should leave
+loopback. Open UDP 50000-50200 (or whatever LIVEKIT_UDP_START and
+LIVEKIT_UDP_END say). Set the matching ws:// or wss:// URL as
+LIVEKIT_URL in /etc/sysconfig/lk-jwt-service. An optional nginx site is
+documented with that package.

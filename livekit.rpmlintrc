@@ -1,0 +1,5 @@
+# Linux livekit-server is pure Go. CGO_ENABLED=0, so the toolchain emits
+# one static binary. It does not bundle a C library.
+addFilter("statically-linked-binary")
+addFilter("spelling-error .'lk'")
+addFilter("spelling-error .'jwt'")
